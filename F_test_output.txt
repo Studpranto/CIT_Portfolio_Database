@@ -1,0 +1,319 @@
+-- F_test.sql
+-- Calls every function of D_functions.sql (Section 1-F). Data-changing calls show the state
+-- before and after. Everything runs in one transaction that is rolled back, so the script
+-- can be run again and again.
+-- Output file: psql -X -a -d movie_mvp -f F_test.sql > F_test_output.txt
+-- The examples use titles and people from the sample data (A0_sample_source_data.sql).
+\set ON_ERROR_STOP on
+\pset pager off
+Pager usage is off.
+BEGIN;
+BEGIN
+\echo '=== 1-D.1 Users'
+=== 1-D.1 Users
+SELECT create_user('f_test_user', 'F_Test@Example.com', 'not-a-real-hash') AS uid \gset
+SELECT user_id, username, email FROM app_user WHERE user_id = :uid;
+ user_id |  username   |       email        
+---------+-------------+--------------------
+      50 | f_test_user | f_test@example.com
+(1 row)
+
+SELECT update_user(:uid, 'f_test_new@example.com', NULL) AS updated;
+ updated 
+---------
+ t
+(1 row)
+
+SELECT user_id, username, email FROM app_user WHERE user_id = :uid;
+ user_id |  username   |         email          
+---------+-------------+------------------------
+      50 | f_test_user | f_test_new@example.com
+(1 row)
+
+\echo '=== 1-D.1 Bookmarks (before: none)'
+=== 1-D.1 Bookmarks (before: none)
+SELECT count(*) AS bookmarks_before FROM bookmark WHERE user_id = :uid;
+ bookmarks_before 
+------------------
+                0
+(1 row)
+
+SELECT bookmark_title(:uid, 'tt0109830', 'Watch again') AS bid \gset
+SELECT bookmark_name(:uid, 'nm0000158') AS bookmark_id;
+ bookmark_id 
+-------------
+          35
+(1 row)
+
+SELECT update_bookmark_note(:uid, :bid, 'Changed note') AS note_updated;
+ note_updated 
+--------------
+ t
+(1 row)
+
+SELECT bookmark_id, tconst, nconst, note FROM bookmark WHERE user_id = :uid ORDER BY bookmark_id;
+ bookmark_id |  tconst   |  nconst   |     note     
+-------------+-----------+-----------+--------------
+          34 | tt0109830 |           | Changed note
+          35 |           | nm0000158 | 
+(2 rows)
+
+SELECT delete_bookmark(:uid, :bid) AS deleted;
+ deleted 
+---------
+ t
+(1 row)
+
+SELECT bookmark_id, tconst, nconst, note FROM bookmark WHERE user_id = :uid ORDER BY bookmark_id;
+ bookmark_id | tconst |  nconst   | note 
+-------------+--------+-----------+------
+          35 |        | nm0000158 | 
+(1 row)
+
+\echo '=== 1-D.2 string_search(''batman'')'
+=== 1-D.2 string_search('batman')
+SELECT * FROM string_search(:uid, 'batman');
+  tconst   |     primary_title     
+-----------+-----------------------
+ tt0468569 | The Dark Knight
+ tt1345836 | The Dark Knight Rises
+ tt0372784 | Batman Begins
+(3 rows)
+
+\echo '=== 1-D.3 rate: before'
+=== 1-D.3 rate: before
+SELECT tconst, round(average_rating, 6) AS average_rating, num_votes FROM title WHERE tconst = 'tt0133093';
+  tconst   | average_rating | num_votes 
+-----------+----------------+-----------
+ tt0133093 |       8.700000 |   2100000
+(1 row)
+
+SELECT rate(:uid, 'tt0133093', 10);
+ rate 
+------
+ 
+(1 row)
+
+\echo '--- after first vote (10)'
+--- after first vote (10)
+SELECT tconst, round(average_rating, 6) AS average_rating, num_votes FROM title WHERE tconst = 'tt0133093';
+  tconst   | average_rating | num_votes 
+-----------+----------------+-----------
+ tt0133093 |       8.700001 |   2100001
+(1 row)
+
+SELECT rate(:uid, 'tt0133093', 1);
+ rate 
+------
+ 
+(1 row)
+
+\echo '--- after the same user votes again (1): vote replaced, num_votes unchanged'
+--- after the same user votes again (1): vote replaced, num_votes unchanged
+SELECT tconst, round(average_rating, 6) AS average_rating, num_votes FROM title WHERE tconst = 'tt0133093';
+  tconst   | average_rating | num_votes 
+-----------+----------------+-----------
+ tt0133093 |       8.699996 |   2100001
+(1 row)
+
+SELECT * FROM rating_history WHERE user_id = :uid;
+ user_id |  tconst   | rating |           rated_at            
+---------+-----------+--------+-------------------------------
+      50 | tt0133093 |      1 | 2026-12-17 19:02:45.334065+06
+(1 row)
+
+SELECT unrate(:uid, 'tt0133093') AS withdrawn;
+ withdrawn 
+-----------
+ t
+(1 row)
+
+\echo '--- after withdrawing the vote: back to the original values'
+--- after withdrawing the vote: back to the original values
+SELECT tconst, round(average_rating, 6) AS average_rating, num_votes FROM title WHERE tconst = 'tt0133093';
+  tconst   | average_rating | num_votes 
+-----------+----------------+-----------
+ tt0133093 |       8.700000 |   2100000
+(1 row)
+
+\echo '--- a rating outside 1..10 is rejected'
+--- a rating outside 1..10 is rejected
+DO $$
+BEGIN
+  PERFORM rate((SELECT user_id FROM app_user WHERE username = 'f_test_user'), 'tt0133093', 11);
+EXCEPTION WHEN invalid_parameter_value THEN
+  RAISE NOTICE 'rejected: %', SQLERRM;
+END
+$$;
+psql:database/F_test.sql:49: NOTICE:  rejected: rating must be an integer between 1 and 10
+DO
+\echo '=== 1-D.4 structured_string_search(title=dark, character=gordon, name=bale)'
+=== 1-D.4 structured_string_search(title=dark, character=gordon, name=bale)
+SELECT * FROM structured_string_search(:uid, 'dark', NULL, 'gordon', 'bale');
+  tconst   |     primary_title     
+-----------+-----------------------
+ tt0468569 | The Dark Knight
+ tt1345836 | The Dark Knight Rises
+(2 rows)
+
+\echo '=== 1-D.5 find_names(''nolan'') and find_names_by_character(''bruce'')'
+=== 1-D.5 find_names('nolan') and find_names_by_character('bruce')
+SELECT * FROM find_names(:uid, 'nolan');
+  nconst   |   primary_name    | name_rating 
+-----------+-------------------+-------------
+ nm0634240 | Christopher Nolan |        8.68
+(1 row)
+
+SELECT * FROM find_names_by_character(:uid, 'bruce');
+  nconst   |  primary_name  | name_rating 
+-----------+----------------+-------------
+ nm0000288 | Christian Bale |        8.62
+(1 row)
+
+\echo '=== 1-D.6 find_coplayers(''Tom Hanks'')'
+=== 1-D.6 find_coplayers('Tom Hanks')
+SELECT * FROM find_coplayers('Tom Hanks');
+  nconst   |   primary_name    | frequency 
+-----------+-------------------+-----------
+ nm0000641 | Gary Sinise       |         1
+ nm0000138 | Leonardo DiCaprio |         1
+ nm0000354 | Matt Damon        |         1
+ nm0000705 | Robin Wright      |         1
+(4 rows)
+
+SELECT * FROM coplayers_by_nconst('nm0000288');
+  nconst   | primary_name  | frequency 
+-----------+---------------+-----------
+ nm0000198 | Gary Oldman   |         3
+ nm0004266 | Anne Hathaway |         1
+ nm0005132 | Heath Ledger  |         1
+ nm0000553 | Liam Neeson   |         1
+(4 rows)
+
+\echo '=== 1-D.7 name ratings (top 5)'
+=== 1-D.7 name ratings (top 5)
+SELECT nconst, primary_name, name_rating FROM person ORDER BY name_rating DESC NULLS LAST LIMIT 5;
+  nconst   |  primary_name   | name_rating 
+-----------+-----------------+-------------
+ nm0005132 | Heath Ledger    |        9.00
+ nm0000146 | Ralph Fiennes   |        9.00
+ nm0000641 | Gary Sinise     |        8.80
+ nm0000705 | Robin Wright    |        8.80
+ nm0000709 | Robert Zemeckis |        8.80
+(5 rows)
+
+\echo '=== 1-D.8 popular_actors(The Dark Knight) and popular_coplayers(Leonardo DiCaprio)'
+=== 1-D.8 popular_actors(The Dark Knight) and popular_coplayers(Leonardo DiCaprio)
+SELECT * FROM popular_actors('tt0468569');
+  nconst   |  primary_name  | name_rating 
+-----------+----------------+-------------
+ nm0005132 | Heath Ledger   |        9.00
+ nm0000288 | Christian Bale |        8.62
+ nm0000198 | Gary Oldman    |        8.62
+(3 rows)
+
+SELECT * FROM popular_coplayers('nm0000138');
+  nconst   |     primary_name     | name_rating | frequency 
+-----------+----------------------+-------------+-----------
+ nm0680983 | Elliot Page          |        8.80 |         1
+ nm0330687 | Joseph Gordon-Levitt |        8.80 |         1
+ nm0000354 | Matt Damon           |        8.61 |         1
+ nm0000158 | Tom Hanks            |        8.58 |         1
+ nm0000197 | Jack Nicholson       |        8.50 |         1
+ nm0000701 | Kate Winslet         |        7.90 |         1
+(6 rows)
+
+\echo '=== 1-D.9 similar_movies(The Dark Knight)'
+=== 1-D.9 similar_movies(The Dark Knight)
+SELECT * FROM similar_movies('tt0468569') LIMIT 5;
+  tconst   |     primary_title     | score 
+-----------+-----------------------+-------
+ tt0372784 | Batman Begins         |     9
+ tt1345836 | The Dark Knight Rises |     8
+ tt1375666 | Inception             |     3
+ tt0816692 | Interstellar          |     3
+ tt0407887 | The Departed          |     2
+(5 rows)
+
+\echo '=== 1-D.10 person_words(''Christopher Nolan'', 8)'
+=== 1-D.10 person_words('Christopher Nolan', 8)
+SELECT * FROM person_words('Christopher Nolan', 8);
+    word     | frequency 
+-------------+-----------
+ bruce       |         5
+ christopher |         5
+ nolan       |         5
+ wayne       |         5
+ batman      |         4
+ gordon      |         4
+ bale        |         3
+ christian   |         3
+(8 rows)
+
+\echo '=== 1-D.11 exact_match_query(''bruce'', ''wayne'')'
+=== 1-D.11 exact_match_query('bruce', 'wayne')
+SELECT * FROM exact_match_query(:uid, 'bruce', 'wayne');
+  tconst   |     primary_title     
+-----------+-----------------------
+ tt0468569 | The Dark Knight
+ tt1345836 | The Dark Knight Rises
+ tt0372784 | Batman Begins
+(3 rows)
+
+\echo '=== 1-D.12 best_match_query(''gotham'', ''joker'', ''space'')'
+=== 1-D.12 best_match_query('gotham', 'joker', 'space')
+SELECT * FROM best_match_query(:uid, 'gotham', 'joker', 'space');
+  tconst   |     primary_title     | rank 
+-----------+-----------------------+------
+ tt0468569 | The Dark Knight       |    2
+ tt1345836 | The Dark Knight Rises |    2
+ tt0816692 | Interstellar          |    1
+ tt0372784 | Batman Begins         |    1
+(4 rows)
+
+\echo '=== 1-D.13 word_to_words_query(''batman'')'
+=== 1-D.13 word_to_words_query('batman')
+SELECT * FROM word_to_words_query(:uid, 'batman') LIMIT 10;
+    word     | frequency 
+-------------+-----------
+ bruce       |         5
+ wayne       |         5
+ bale        |         3
+ christian   |         3
+ christopher |         3
+ city        |         3
+ gary        |         3
+ gordon      |         3
+ gotham      |         3
+ joker       |         3
+(10 rows)
+
+\echo '=== 1-D.14 weighted_query(''gotham'', ''city'', ''dream'')'
+=== 1-D.14 weighted_query('gotham', 'city', 'dream')
+SELECT tconst, primary_title, round(score::numeric, 4) AS score
+FROM weighted_query(:uid, 'gotham', 'city', 'dream');
+  tconst   |     primary_title     | score  
+-----------+-----------------------+--------
+ tt0468569 | The Dark Knight       | 0.1155
+ tt1345836 | The Dark Knight Rises | 0.0990
+ tt0372784 | Batman Begins         | 0.0990
+ tt1375666 | Inception             | 0.0920
+(4 rows)
+
+\echo '=== Search history written as a side effect of the searches above'
+=== Search history written as a side effect of the searches above
+SELECT search_type, query FROM search_history WHERE user_id = :uid ORDER BY search_id;
+    search_type     |                  query                  
+--------------------+-----------------------------------------
+ string             | batman
+ structured         | title=dark; character=gordon; name=bale
+ names              | nolan
+ names_by_character | bruce
+ exact              | bruce wayne
+ best               | gotham joker space
+ words              | batman
+ weighted           | city dream gotham
+(8 rows)
+
+ROLLBACK;
+ROLLBACK
