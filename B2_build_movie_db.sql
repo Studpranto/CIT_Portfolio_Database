@@ -116,7 +116,9 @@ FROM title_principals p
 JOIN title t ON t.tconst = p.tconst
 JOIN person n ON n.nconst = p.nconst;
 
--- Characters are stored as '["A","B"]' in the source; one row per character here.
+-- Characters are stored as a list in the source, either '["A","B"]' (sample data) or
+-- "['A', 'B']" (the real IMDB dump; names containing an apostrophe use double quotes).
+-- One row per character here.
 CREATE TABLE title_character (
   tconst         varchar(10) NOT NULL,
   ordering       smallint    NOT NULL,
@@ -125,10 +127,10 @@ CREATE TABLE title_character (
   FOREIGN KEY (tconst, ordering) REFERENCES principal ON DELETE CASCADE
 );
 INSERT INTO title_character (tconst, ordering, character_name)
-SELECT DISTINCT p.tconst, p.ordering, m.parts[1]
+SELECT DISTINCT p.tconst, p.ordering, coalesce(m.parts[1], m.parts[2])
 FROM title_principals p
 JOIN principal pr ON pr.tconst = p.tconst AND pr.ordering = p.ordering
-CROSS JOIN LATERAL regexp_matches(p.characters, '"([^"]+)"', 'g') AS m(parts)
+CROSS JOIN LATERAL regexp_matches(p.characters, '"([^"]+)"|''([^'']+)''', 'g') AS m(parts)
 WHERE p.characters IS NOT NULL;
 
 -- Directors and writers from title_crew.
